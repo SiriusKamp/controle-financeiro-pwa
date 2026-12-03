@@ -1,5 +1,5 @@
-const CACHE='controle-financeiro-shell-v1';
-const SHELL=['./','./index.html','./styles.css','./app.js','./data.js','./domain.js','./importer.js','./config.js','./manifest.webmanifest','./icons/icon-192.png','./icons/icon-512.png','./vendor/supabase.js','./vendor/xlsx.full.min.js'];
+const CACHE='controle-financeiro-shell-v2';
+const SHELL=['./','./index.html','./styles.css','./app.js','./data.js','./domain.js','./monthly.js','./importer.js','./config.js','./manifest.webmanifest','./icons/icon-192.png','./icons/icon-512.png','./vendor/supabase.js','./vendor/xlsx.full.min.js'];
 self.addEventListener('install',event=>{
   event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(SHELL)).then(()=>self.skipWaiting()));
 });

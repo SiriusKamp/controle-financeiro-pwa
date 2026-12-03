@@ -55,6 +55,7 @@
       <nav class="main-nav" aria-label="Navegação principal">
         <button class="nav-item active" type="button" data-view="summary"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 12h7V3H3v9Zm0 9h7v-5H3v5Zm11 0h7V10h-7v11Zm0-15h7V3h-7v3Z"/></svg><span>Resumo</span></button>
         <button class="nav-item" type="button" data-view="finance"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 7h16M4 17h16M7 4 4 7l3 3m10 4 3 3-3 3"/></svg><span>Controle financeiro</span></button>
+        <button class="nav-item" type="button" data-view="monthly"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M7 3v4m10-4v4M3 10h18M4 5h16v16H4V5Zm4 9h3m2 3h3"/></svg><span>Gastos mensais</span></button>
         <button class="nav-item" type="button" data-view="house"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m3 11 9-8 9 8M5 10v11h14V10M9 21v-8h6v8"/></svg><span>Casa</span></button>
       </nav>
       <div class="sidebar-bottom"><div class="sidebar-plan"><span class="mini-house" aria-hidden="true">⌂</span><strong>Planos ganham forma.</strong><p>Pequenos passos também<br>levam você longe.</p></div><button id="install-button" type="button" class="sidebar-action"><span aria-hidden="true">↓</span> Instalar aplicativo</button><button id="logout-button" type="button" class="sidebar-action"><span aria-hidden="true">↪</span> Sair da conta</button></div>
@@ -74,6 +75,7 @@
   </div>
 
   <dialog id="form-dialog" class="dialog" aria-labelledby="dialog-title"><div class="dialog-header"><div><span id="dialog-eyebrow" class="eyebrow">ORGANIZAR PARA AVANÇAR</span><h2 id="dialog-title"></h2></div><button type="button" class="icon-button" data-close aria-label="Fechar janela">×</button></div><div id="dialog-content"></div></dialog>
+  <dialog id="option-dialog" class="dialog small-dialog" aria-labelledby="option-title"><div class="dialog-header"><h2 id="option-title">Gerenciar opções</h2><button type="button" class="icon-button" data-close aria-label="Fechar opções">×</button></div><div id="option-content"></div></dialog>
   <dialog id="confirm-dialog" class="dialog small-dialog" aria-labelledby="confirm-title"><div class="dialog-header"><h2 id="confirm-title">Excluir registro?</h2><button type="button" class="icon-button" data-close aria-label="Fechar janela">×</button></div><p id="confirm-message"></p><p id="confirm-error" class="form-error" role="alert" hidden></p><div class="dialog-actions"><button class="button secondary" type="button" data-close>Cancelar</button><button id="confirm-delete" class="button danger" type="button">Excluir</button></div></dialog>
   <div id="toast" class="toast" role="status" hidden></div>
 </body>

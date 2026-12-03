@@ -1,6 +1,7 @@
 import { configured, cloudStore, createDemoStore, getSession, onAuthChange, signIn, signUp, requestPasswordReset, updatePassword, signOut } from './data.js';
 import { totals, sourceSummary, monthlySeries, estimateInvestment } from './domain.js';
 import { parseWorkbook } from './importer.js';
+import { financeToday as localToday, monthlyStatus } from './monthly.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -8,7 +9,6 @@ const escape = (value = '') => String(value ?? '').replace(/[&<>"']/g, c => ({ '
 const brl = value => new Intl.NumberFormat('pt-BR', { style:'currency', currency:'BRL' }).format(Number(value) || 0);
 const number = value => new Intl.NumberFormat('pt-BR', { maximumFractionDigits:4 }).format(Number(value) || 0);
 const percent = value => new Intl.NumberFormat('pt-BR', { maximumFractionDigits:1 }).format(Number(value) || 0);
-const localToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
 const dateLabel = value => value ? String(value).slice(0,10).split('-').reverse().join('/') : '';
 const color = value => /^#[a-f\d]{6}$/i.test(value || '') ? value : '#719c87';
 const numeric = (form, name) => { const raw = form.get(name); return raw === '' || raw == null ? null : Number(raw); };
@@ -23,10 +23,15 @@ const icons = {
   refresh:'<path d="M20 9a8 8 0 0 0-14-4L3 8m0-5v5h5m-4 7a8 8 0 0 0 14 4l3-3m0 5v-5h-5"/>'
 };
 const icon = name => `<svg viewBox="0 0 24 24" fill="none" aria-hidden="true">${icons[name] || icons.wallet}</svg>`;
-const emptyData = () => ({ sources:[], transactions:[], investments:[], settings:{ cdi_annual_percent:null, house_goal:null } });
-const state = { view:'summary', mode:null, store:null, data:emptyData(), session:null, authMode:'signin', filters:{ month:'', source:'', tag:'', search:'' }, houseFilters:{ institution:'',tag:'' }, pendingImport:null, loaded:false };
+const emptyData = () => ({ sources:[], transactions:[], investments:[], options:[], monthly_expenses:[], settings:{ cdi_annual_percent:null, house_goal:null } });
+const state = { view:'summary', mode:null, store:null, data:emptyData(), session:null, authMode:'signin', filters:{ month:'', source:'', tag:'', search:'' }, houseFilters:{ institution:'',tag:'' }, monthlyFilter:'active', pendingMonthly:new Set(), pendingImport:null, loaded:false };
 const typeNames = { cdi:'% do CDI', annual:'% ao ano', monthly:'% ao mês', fixed:'Taxa (%) · período não informado', dividend:'Dividendos', none:'Sem taxa informada' };
-let toastTimer, installPrompt, deleteAction, loadVersion = 0, accountEpoch = 0;
+let toastTimer, installPrompt, deleteAction, optionContext, renderedMonthlyDate, loadVersion = 0, accountEpoch = 0;
+const optionKinds = {
+  transaction_tag:{ label:'TAG', title:'TAGs de lançamentos', manage:'Gerenciar TAGs', maxLength:80 },
+  institution:{ label:'Instituição', title:'Instituições da Casa', manage:'Gerenciar instituições', maxLength:120 },
+  origin_tag:{ label:'TAG de origem', title:'TAGs de origem da Casa', manage:'Gerenciar TAGs de origem', maxLength:80 }
+};
 
 function notify(message, error = false) {
   clearTimeout(toastTimer); const toast = $('#toast'); toast.textContent = message; toast.classList.toggle('error', error); toast.hidden = false;
@@ -54,7 +59,7 @@ function openDialog(title, content, eyebrow = 'ORGANIZAR PARA AVANÇAR') {
 function closeDialog(dialog = $('#form-dialog')) { if (!dialog.dataset.busy) dialog.close(); }
 function clearPrivateDialogs() {
   $$('dialog').forEach(dialog => { delete dialog.dataset.busy; if (dialog.open) dialog.close(); $$('button',dialog).forEach(button => { button.disabled = false; }); });
-  $('#dialog-content').innerHTML = ''; $('#confirm-message').textContent = ''; deleteAction = null; state.pendingImport = null;
+  $('#dialog-content').innerHTML = ''; $('#option-content').innerHTML = ''; $('#confirm-message').textContent = ''; deleteAction = null; optionContext = null; state.pendingImport = null; state.pendingMonthly.clear();
 }
 function formActions(label = 'Salvar') { return `<p class="form-error" data-form-error role="alert" hidden></p><div class="dialog-actions"><button class="button secondary" type="button" data-close>Cancelar</button><button class="button primary" type="submit">${label}</button></div>`; }
 function busy(form, value) {
@@ -70,10 +75,40 @@ async function persist(form, operation, success, after) {
   catch (e) { if (epoch !== accountEpoch) return; busy(form, false); if (error) { error.textContent = friendlyError(e); error.hidden = false; } else notify(friendlyError(e), true); }
 }
 async function refreshAfterWrite() {
+  const epoch = accountEpoch;
   try { await reloadData(); }
-  catch (error) { $('#load-error').innerHTML = `A alteração foi salva, mas não conseguimos atualizar a tela. <button type="button" class="text-button" data-action="retry">Atualizar dados</button>`; $('#load-error').hidden = false; }
+  catch (error) { if (epoch !== accountEpoch) return; $('#load-error').innerHTML = `A alteração foi salva, mas não conseguimos atualizar a tela. <button type="button" class="text-button" data-action="retry">Atualizar dados</button>`; $('#load-error').hidden = false; }
 }
 function options(rows, selected, empty = '') { return `${empty}<option value="" hidden></option>`.replace('<option value="" hidden></option>','') + rows.map(row => `<option value="${escape(row.id)}" ${row.id === selected ? 'selected' : ''}>${escape(row.name)}</option>`).join(''); }
+function optionNames(kind) {
+  const current = kind === 'transaction_tag' ? [...state.data.transactions.map(t => t.tag), ...state.data.monthly_expenses.map(t => t.tag)] : state.data.investments.map(i => i[kind]);
+  return [...new Set([...state.data.options.filter(o => o.kind === kind).map(o => o.name), ...current].filter(Boolean))].sort((a,b) => a.localeCompare(b,'pt-BR'));
+}
+function namedOptions(kind, selected = '') {
+  const names = optionNames(kind); if (selected && !names.includes(selected)) names.push(selected);
+  return `<option value="" ${!selected ? 'selected' : ''}>${kind === 'institution' ? 'Sem instituição' : 'Sem TAG'}</option>${names.map(name => `<option value="${escape(name)}" ${name === selected ? 'selected' : ''}>${escape(name)}</option>`).join('')}`;
+}
+function managedField(kind, name, value = '') {
+  const config = optionKinds[kind];
+  return `<div class="managed-field"><label>${config.label}<select name="${name}" data-option-kind="${kind}">${namedOptions(kind,value || '')}</select></label><button class="text-button manage-list-button" type="button" data-action="manage-options" data-kind="${kind}">${config.manage}</button></div>`;
+}
+function findOption(kind, value = '') { return state.data.options.find(option => option.kind === kind && option.name.trim() === String(value ?? '').trim()); }
+function updateDraftOptions(kind, previousName = '', nextName = '', selectNew = false) {
+  $$('[data-option-kind]', $('#form-dialog')).filter(select => select.dataset.optionKind === kind).forEach(select => {
+    const value = previousName && select.value.trim() === previousName.trim() ? nextName : selectNew && optionContext?.select === select ? nextName : select.value;
+    select.innerHTML = namedOptions(kind,value); select.value = value;
+  });
+  if (previousName && kind === 'transaction_tag' && state.filters.tag.trim() === previousName.trim()) state.filters.tag = nextName;
+  if (previousName && kind === 'institution' && state.houseFilters.institution.trim() === previousName.trim()) state.houseFilters.institution = nextName;
+  if (previousName && kind === 'origin_tag' && state.houseFilters.tag.trim() === previousName.trim()) state.houseFilters.tag = nextName;
+}
+function optionManager(kind, editId = '') {
+  const config = optionKinds[kind]; if (!config) return;
+  const row = state.data.options.find(o => o.id === editId && o.kind === kind);
+  $('#option-title').textContent = config.title;
+  $('#option-content').innerHTML = `<p class="dialog-intro">Crie uma opção ou selecione uma para editar. Renomear atualiza os registros que já usam esse nome.</p><form id="option-form" data-id="${escape(row?.id || '')}" data-kind="${kind}"><label>Opção para editar<select id="option-choice" data-kind="${kind}"><option value="">Nova opção</option>${options(state.data.options.filter(o => o.kind === kind).sort((a,b) => a.name.localeCompare(b.name,'pt-BR')),row?.id)}</select></label><label>${config.label}<input name="name" maxlength="${config.maxLength}" value="${escape(row?.name)}" required placeholder="Nome da opção"></label>${row ? `<button class="text-button delete-option-button" type="button" data-action="delete-option" data-id="${escape(row.id)}">Excluir opção</button>` : ''}${formActions(row ? 'Salvar nome' : 'Criar opção')}</form>`;
+  const dialog = $('#option-dialog'); delete dialog.dataset.busy; if (!dialog.open) dialog.showModal();
+}
 function filteredTransactions() {
   const f = state.filters;
   return state.data.transactions.filter(t => (!f.month || !t.occurred_on || t.occurred_on.startsWith(f.month)) && (!f.source || t.source_id === f.source) && (!f.tag || (t.tag || '') === f.tag) && (!f.search || `${t.description} ${t.tag || ''} ${state.data.sources.find(s => s.id === t.source_id)?.name || ''}`.toLocaleLowerCase('pt-BR').includes(f.search.toLocaleLowerCase('pt-BR'))));
@@ -138,15 +173,44 @@ function investmentCard(inv) {
   const estimateText = exited ? 'Resgatado · fora dos totais e projeções ativos' : planned ? 'Compra futura · fora do total aplicado e das projeções ativas' : inv.investment_type === 'dividend' ? `Distribuições informadas: <strong>${brl(estimate.monthlyDividend)} / mês, em média</strong>` : inv.investment_type === 'none' ? 'Informe um tipo e uma taxa para ver a projeção.' : estimate.gain != null ? `Rendimento estimado em 12 meses: <strong>${brl(estimate.gain)}</strong>` : inv.investment_type === 'cdi' && state.data.settings.cdi_annual_percent == null ? 'Informe uma hipótese para o CDI para ver a projeção.' : inv.investment_type === 'fixed' ? 'Período da taxa não informado. Revise para estimar.' : 'Informe um tipo e uma taxa para ver a projeção.';
   return `<article class="investment-card"><div class="investment-title"><div class="investment-name"><span class="house-symbol">${icon('house')}</span><div><h3>${escape(inv.name || 'Investimento')}</h3><p>${escape(inv.institution || 'Instituição não informada')}${exited ? ' · Resgatado' : ''}</p></div></div><div class="row-actions"><button class="icon-button" type="button" data-action="edit-investment" data-id="${escape(inv.id)}" aria-label="Editar ${escape(inv.name)}" title="Editar">${icon('edit')}</button><button class="icon-button" type="button" data-action="delete-investment" data-id="${escape(inv.id)}" aria-label="Excluir ${escape(inv.name)}" title="Excluir">${icon('trash')}</button></div></div><dl class="investment-details"><div><dt>Valor total aplicado</dt><dd>${brl(inv.principal_amount)}</dd></div><div><dt>Quantidade</dt><dd>${number(inv.quantity)}</dd></div><div><dt>Compra</dt><dd>${inv.purchased_on ? dateLabel(inv.purchased_on) : '<span class="review-label">Sem data · revisar</span>'}</dd></div><div><dt>Saída / resgate</dt><dd>${inv.redeemed_on ? dateLabel(inv.redeemed_on) : '—'}</dd></div><div><dt>Tipo de rendimento</dt><dd><span class="investment-type">${escape(rateText)}</span></dd></div><div><dt>TAG de origem</dt><dd>${inv.origin_tag ? `<span class="tag-pill">${escape(inv.origin_tag)}</span>` : '—'}</dd></div>${inv.investment_type === 'dividend' ? `<div><dt>Dividendo por unidade</dt><dd>${brl(inv.dividend_per_unit)} / ${escape({monthly:'mês',quarterly:'trimestre',semiannual:'semestre',annual:'ano'}[inv.dividend_frequency] || 'mês')}</dd></div>` : ''}</dl><div class="investment-estimate"><span>${estimateText}</span>${!exited && inv.investment_type !== 'dividend' ? '<span>Estimativa bruta</span>' : ''}</div></article>`;
 }
+function renderMonthly() {
+  const today = localToday(); renderedMonthlyDate = today;
+  const rows = monthlyStatus(state.data.monthly_expenses,state.data.transactions,today);
+  const active = rows.filter(row => row.active !== false); const pending = active.filter(row => !row.paid); const paid = active.filter(row => row.paid);
+  const shown = rows.filter(row => state.monthlyFilter === 'all' || (row.active !== false) === (state.monthlyFilter === 'active')).sort((a,b) => a.description.localeCompare(b.description,'pt-BR'));
+  const total = list => list.reduce((sum,row) => sum + (row.paid ? Math.abs(Number(state.data.transactions.find(t => t.id === row.transaction_id)?.amount || 0)) : Number(row.amount || 0)),0);
+  return `<div class="period-toolbar monthly-toolbar"><div><h2>${escape(monthName(today.slice(0,7)))}</h2><p>A baixa cria uma saída na data de hoje. No próximo mês, cada gasto ativo volta a ficar pendente.</p></div><label>Mostrar<select id="monthly-filter"><option value="active" ${state.monthlyFilter === 'active' ? 'selected' : ''}>Gastos ativos</option><option value="paused" ${state.monthlyFilter === 'paused' ? 'selected' : ''}>Gastos pausados</option><option value="all" ${state.monthlyFilter === 'all' ? 'selected' : ''}>Todos os gastos</option></select></label></div><div class="monthly-totals"><div><span class="monthly-status pending">Pendente</span><strong>${brl(total(pending))}</strong><span>${pending.length} gasto${pending.length !== 1 ? 's' : ''} ativo${pending.length !== 1 ? 's' : ''}</span></div><div><span class="monthly-status paid">Pago</span><strong>${brl(total(paid))}</strong><span>${paid.length} gasto${paid.length !== 1 ? 's' : ''} ativo${paid.length !== 1 ? 's' : ''}</span></div></div><div class="monthly-list">${shown.length ? shown.map(row => {
+    const payment = row.paid ? state.data.transactions.find(t => t.id === row.transaction_id) : null;
+    const source = state.data.sources.find(s => s.id === (payment?.source_id || row.source_id)); const paused = row.active === false; const processing = state.pendingMonthly.has(row.id);
+    return `<article class="monthly-card ${paused ? 'paused' : ''}"><div class="monthly-description"><h3>${escape(row.description)}</h3><p><span class="source-dot" style="background:${color(source?.color)}"></span>${escape(source?.name || 'Origem não encontrada')}${row.tag ? ` <span class="tag-pill">${escape(row.tag)}</span>` : ''}</p><div class="monthly-state">${paused ? '<span class="monthly-status paused">Pausado</span>' : ''}<span class="monthly-status ${row.paid ? 'paid' : paused ? 'paused' : 'pending'}">${row.paid ? `Pago${row.paid_on ? ` em ${dateLabel(row.paid_on)}` : ''}` : paused ? 'Sem baixa neste mês' : 'Pendente'}</span></div></div><strong class="monthly-amount">${brl(payment ? Math.abs(payment.amount) : row.amount)}</strong><div class="monthly-actions">${!paused && !row.paid ? `<button type="button" class="button primary" data-action="pay-monthly" data-id="${escape(row.id)}" ${processing ? 'disabled aria-busy="true"' : ''}>${processing ? 'Salvando…' : 'Dar baixa'}</button>` : ''}<button type="button" class="button secondary" data-action="edit-monthly" data-id="${escape(row.id)}" ${processing ? 'disabled' : ''}>Editar</button><button type="button" class="text-button" data-action="toggle-monthly" data-id="${escape(row.id)}" ${processing ? 'disabled' : ''}>${paused ? 'Reativar' : 'Pausar'}</button></div></article>`;
+  }).join('') : emptyState(state.data.monthly_expenses.length ? 'Nenhum gasto nesta seleção.' : 'Seus gastos, mês a mês.',state.data.monthly_expenses.length ? 'Use o filtro para ver gastos ativos ou pausados.' : 'Cadastre um gasto recorrente e dê baixa quando ele for pago.','new-monthly','Adicionar gasto mensal')}</div>`;
+}
+function monthlyForm(id) {
+  const row = state.data.monthly_expenses.find(r => r.id === id);
+  if (!state.data.sources.length) { sourceManager(); notify('Adicione uma origem antes do primeiro gasto mensal.'); return; }
+  openDialog(row ? 'Editar gasto mensal' : 'Novo gasto mensal', `<form id="monthly-form" data-id="${escape(id || '')}"><label>Descrição<input name="description" maxlength="180" required value="${escape(row?.description)}" placeholder="Ex.: Pós Graduação"></label><div class="form-row"><label>Origem<select name="source_id" required>${options(state.data.sources,row?.source_id)}</select></label>${managedField('transaction_tag','tag',row?.tag ?? (optionNames('transaction_tag').includes('Gastos Mensais') ? 'Gastos Mensais' : ''))}</div><label>Valor mensal (R$)<input name="amount" type="number" min="0.01" step="0.01" required value="${row?.amount ?? ''}" placeholder="0,00" inputmode="decimal"></label><label class="check-label"><input type="checkbox" name="active" ${row?.active !== false ? 'checked' : ''}> Gasto ativo</label><p class="field-hint">O gasto só gera uma saída ao clicar em Dar baixa. Alterações no modelo valem para as próximas baixas e preservam os lançamentos anteriores. Pausar impede novas baixas.</p>${formActions(row ? 'Salvar alterações' : 'Adicionar gasto mensal')}</form>`,'MÊS A MÊS');
+}
+async function changeMonthly(id, pay) {
+  const row = state.data.monthly_expenses.find(r => r.id === id);
+  if (!row || state.pendingMonthly.has(id) || (pay && row.active === false)) return;
+  if (pay && monthlyStatus([row],state.data.transactions,localToday())[0]?.paid) return;
+  const epoch = accountEpoch; const store = state.store; state.pendingMonthly.add(id); render();
+  try {
+    const result = pay ? await store.payMonthlyExpense(id) : row.active === false ? await store.saveMonthlyExpense({...row,active:true}) : await store.deleteMonthlyExpense(id);
+    if (epoch !== accountEpoch) return; await refreshAfterWrite(); if (epoch !== accountEpoch) return;
+    notify(pay ? result?.already_paid ? 'Este gasto já estava pago neste mês.' : 'Baixa registrada no Controle financeiro.' : row.active === false ? 'Gasto reativado.' : 'Gasto pausado. O histórico foi preservado.');
+  } catch (error) { if (epoch === accountEpoch) notify(friendlyError(error),true); }
+  finally { if (epoch === accountEpoch) { state.pendingMonthly.delete(id); render(); } }
+}
 function render() {
-  const titles = { summary:['SUAS FINANÇAS, COM CLAREZA','Seu dinheiro, em perspectiva.','Acompanhe o presente e abra espaço para o que vem depois.'], finance:['CADA MOVIMENTO IMPORTA','Tudo no seu controle.','Organize entradas e saídas, uma decisão de cada vez.'], house:['UM PLANO PARA O SEU FUTURO','Mais perto da sua casa.','Transforme seus aportes em um caminho que você consegue acompanhar.'] };
-  const labels = { summary:'Resumo',finance:'Controle financeiro',house:'Casa' }; const [eyebrow,title,description] = titles[state.view];
+  const titles = { summary:['SUAS FINANÇAS, COM CLAREZA','Seu dinheiro, em perspectiva.','Acompanhe o presente e abra espaço para o que vem depois.'], finance:['CADA MOVIMENTO IMPORTA','Tudo no seu controle.','Organize entradas e saídas, uma decisão de cada vez.'], monthly:['MÊS A MÊS','Gastos mensais.','Acompanhe o que falta pagar e registre cada baixa.'], house:['UM PLANO PARA O SEU FUTURO','Mais perto da sua casa.','Transforme seus aportes em um caminho que você consegue acompanhar.'] };
+  const labels = { summary:'Resumo',finance:'Controle financeiro',monthly:'Gastos mensais',house:'Casa' }; const [eyebrow,title,description] = titles[state.view];
   $('#page-eyebrow').textContent = eyebrow; $('#page-title').textContent = title; $('#page-description').textContent = description; $('#breadcrumb-view').textContent = labels[state.view];
   $$('.nav-item').forEach(button => { const active = button.dataset.view === state.view; button.classList.toggle('active',active); if (active) button.setAttribute('aria-current','page'); else button.removeAttribute('aria-current'); });
-  $('#page-actions').innerHTML = state.view === 'house' ? `<button class="button secondary" type="button" data-action="house-settings">Ajustar plano</button><button class="button primary" type="button" data-action="new-investment">${icon('plus')} Novo investimento</button>` : `<button class="button secondary" type="button" data-action="import">${icon('upload')} Importar planilha</button><button class="button primary" type="button" data-action="new-transaction">${icon('plus')} Novo lançamento</button>`;
+  $('#page-actions').innerHTML = state.view === 'house' ? `<button class="button secondary" type="button" data-action="house-settings">Ajustar plano</button><button class="button primary" type="button" data-action="new-investment">${icon('plus')} Novo investimento</button>` : state.view === 'monthly' ? `<button class="button secondary" type="button" data-action="manage-sources">Gerenciar origens</button><button class="button primary" type="button" data-action="new-monthly">${icon('plus')} Novo gasto mensal</button>` : `<button class="button secondary" type="button" data-action="import">${icon('upload')} Importar planilha</button><button class="button primary" type="button" data-action="new-transaction">${icon('plus')} Novo lançamento</button>`;
   if (!state.loaded) return;
   const focused = document.activeElement; const activeId = focused?.id; const position = focused?.selectionStart;
-  $('#view-content').innerHTML = state.view === 'summary' ? renderSummary() : state.view === 'finance' ? renderFinance() : renderHouse();
+  $('#view-content').innerHTML = state.view === 'summary' ? renderSummary() : state.view === 'finance' ? renderFinance() : state.view === 'monthly' ? renderMonthly() : renderHouse();
   if (activeId?.startsWith('filter-')) { const next = document.getElementById(activeId); if (next) { next.focus({ preventScroll:true }); if (typeof next.setSelectionRange === 'function' && position != null && next.type === 'search') next.setSelectionRange(position,position); } }
 }
 async function reloadData() {
@@ -154,7 +218,7 @@ async function reloadData() {
   state.data = { ...emptyData(), ...data, settings:{ ...emptyData().settings,...data.settings } }; state.loaded = true; $('#loading').hidden = true; $('#load-error').hidden = true; render();
 }
 async function showWorkspace(store, mode, session = null) {
-  ++accountEpoch; clearPrivateDialogs(); state.houseFilters = {institution:'',tag:''};
+  ++accountEpoch; clearPrivateDialogs(); state.houseFilters = {institution:'',tag:''}; state.monthlyFilter = 'active';
   state.store = store; state.mode = mode; state.session = session; state.data = emptyData(); state.loaded = false; state.filters = {month:'',source:'',tag:'',search:''};
   $('#auth-screen').hidden = true; $('#app-screen').hidden = false; $('#demo-banner').hidden = mode !== 'demo'; $('#loading').hidden = false; $('#view-content').innerHTML = ''; $('#load-error').hidden = true;
   const email = session?.user?.email || 'Demonstração'; $('#account-label').textContent = email; $('#account-avatar').textContent = email[0].toUpperCase(); $('#connection-status').textContent = mode === 'demo' ? 'Somente nesta sessão' : 'Dados sincronizados';
@@ -174,7 +238,7 @@ function setAuthMode(mode) {
 }
 function transactionForm(id) {
   const tx = state.data.transactions.find(t => t.id === id); if (!state.data.sources.length) { sourceManager(); notify('Adicione uma origem antes do primeiro lançamento.'); return; }
-  openDialog(tx ? 'Editar lançamento' : 'Um novo movimento', `<form id="transaction-form" data-id="${escape(id || '')}"><div class="form-row"><label>Movimento<select name="direction"><option value="income" ${!tx || tx.amount >= 0 ? 'selected' : ''}>Entrada</option><option value="expense" ${tx?.amount < 0 ? 'selected' : ''}>Saída</option></select></label><label>Valor (R$)<input name="amount" type="number" min="0.01" step="0.01" value="${tx ? Math.abs(tx.amount) : ''}" placeholder="0,00" required inputmode="decimal"></label></div><label>Descrição<input name="description" maxlength="180" value="${escape(tx?.description)}" placeholder="Ex.: Mercado da semana" ${tx ? '' : 'required'}></label><div class="form-row"><label>Origem<select name="source_id" required>${options(state.data.sources,tx?.source_id)}</select></label><label>TAG<input name="tag" maxlength="80" value="${escape(tx?.tag)}" placeholder="Ex.: Alimentação" list="transaction-tags"></label></div><datalist id="transaction-tags">${[...new Set(state.data.transactions.map(t => t.tag).filter(Boolean))].map(t => `<option value="${escape(t)}">`).join('')}</datalist><label>Data <input name="occurred_on" type="date" value="${escape(tx ? tx.occurred_on || '' : localToday())}"></label><p class="field-hint">Sem data? O valor continua no saldo e fica marcado para revisão. A origem indica de onde o dinheiro veio; a TAG organiza o motivo.</p>${formActions(tx ? 'Salvar alterações' : 'Adicionar lançamento')}</form>`);
+  openDialog(tx ? 'Editar lançamento' : 'Um novo movimento', `<form id="transaction-form" data-id="${escape(id || '')}"><div class="form-row"><label>Movimento<select name="direction">${tx?.monthly_expense_id ? '' : `<option value="income" ${!tx || tx.amount >= 0 ? 'selected' : ''}>Entrada</option>`}<option value="expense" ${tx?.amount < 0 ? 'selected' : ''}>Saída</option></select></label><label>Valor (R$)<input name="amount" type="number" min="0.01" step="0.01" value="${tx ? Math.abs(tx.amount) : ''}" placeholder="0,00" required inputmode="decimal"></label></div><label>Descrição<input name="description" maxlength="180" value="${escape(tx?.description)}" placeholder="Ex.: Mercado da semana" ${tx ? '' : 'required'}></label><div class="form-row"><label>Origem<select name="source_id" required>${options(state.data.sources,tx?.source_id)}</select></label>${managedField('transaction_tag','tag',tx?.tag)}</div><label>Data <input name="occurred_on" type="date" value="${escape(tx ? tx.occurred_on || '' : localToday())}"></label><p class="field-hint">${tx?.monthly_expense_id ? 'Este lançamento é a baixa de um gasto mensal e permanece como saída. ' : ''}Sem data? O valor continua no saldo e fica marcado para revisão. A origem indica de onde o dinheiro veio; a TAG organiza o motivo.</p>${formActions(tx ? 'Salvar alterações' : 'Adicionar lançamento')}</form>`);
 }
 function sourceManager(editId) {
   const source = state.data.sources.find(s => s.id === editId);
@@ -182,7 +246,7 @@ function sourceManager(editId) {
 }
 function investmentForm(id) {
   const inv = state.data.investments.find(i => i.id === id);
-  openDialog(inv ? 'Editar investimento' : 'Mais um passo para a Casa', `<form id="investment-form" data-id="${escape(id || '')}"><label>Nome do investimento<input name="name" maxlength="180" value="${escape(inv?.name)}" placeholder="Ex.: CDB para a casa" required></label><div class="form-row"><label>Quantidade<input name="quantity" type="number" min="0.000001" step="any" value="${inv?.quantity ?? 1}" inputmode="decimal" required></label><label>Valor total aplicado (R$)<input name="principal_amount" type="number" min="0" step="0.01" value="${inv?.principal_amount ?? ''}" placeholder="0,00" inputmode="decimal" required></label></div><p class="field-hint">Informe o valor total da aplicação, já considerando a quantidade.</p><div class="form-row"><label>Data da compra<input name="purchased_on" type="date" value="${escape(inv ? inv.purchased_on || '' : localToday())}"></label><label>Data de saída / resgate<input name="redeemed_on" type="date" value="${escape(inv?.redeemed_on || '')}"></label></div><div class="form-row"><label>Tipo de rendimento<select id="investment-type" name="investment_type">${Object.entries(typeNames).map(([value,label]) => `<option value="${value}" ${value === (inv?.investment_type || 'none') ? 'selected' : ''}>${escape(label)}</option>`).join('')}</select></label><label id="rate-field"><span id="rate-label">Taxa (%)</span><input name="rate_value" type="number" min="0" step="any" value="${inv?.rate_value ?? ''}" placeholder="Ex.: 100" inputmode="decimal"></label></div><p id="fixed-rate-note" class="notice" hidden>A planilha informa esta taxa em %, mas não informa o período. Escolha “% ao ano” ou “% ao mês” apenas quando tiver essa informação. Até lá, não há projeção.</p><div id="dividend-fields" class="form-row" hidden><label>Dividendo por unidade (R$)<input name="dividend_per_unit" type="number" min="0" step="any" value="${inv?.dividend_per_unit ?? ''}" placeholder="0,00" inputmode="decimal"></label><label>Frequência da distribuição<select name="dividend_frequency">${Object.entries({monthly:'Mensal',quarterly:'Trimestral',semiannual:'Semestral',annual:'Anual'}).map(([v,label]) => `<option value="${v}" ${v === inv?.dividend_frequency ? 'selected' : ''}>${label}</option>`).join('')}</select></label></div><div class="form-row"><label>Instituição<input name="institution" maxlength="120" value="${escape(inv?.institution)}" placeholder="Ex.: Banco ou corretora"></label><label>TAG de origem<input name="origin_tag" maxlength="100" value="${escape(inv?.origin_tag)}" placeholder="Ex.: Reserva da casa"></label></div><p class="field-hint">O aporte fica no plano da Casa. Ele não gera uma saída automática no Controle financeiro.</p>${formActions(inv ? 'Salvar alterações' : 'Adicionar investimento')}</form>`);
+  openDialog(inv ? 'Editar investimento' : 'Mais um passo para a Casa', `<form id="investment-form" data-id="${escape(id || '')}"><label>Nome do investimento<input name="name" maxlength="180" value="${escape(inv?.name)}" placeholder="Ex.: CDB para a casa" required></label><div class="form-row"><label>Quantidade<input name="quantity" type="number" min="0.000001" step="any" value="${inv?.quantity ?? 1}" inputmode="decimal" required></label><label>Valor total aplicado (R$)<input name="principal_amount" type="number" min="0" step="0.01" value="${inv?.principal_amount ?? ''}" placeholder="0,00" inputmode="decimal" required></label></div><p class="field-hint">Informe o valor total da aplicação, já considerando a quantidade.</p><div class="form-row"><label>Data da compra<input name="purchased_on" type="date" value="${escape(inv ? inv.purchased_on || '' : localToday())}"></label><label>Data de saída / resgate<input name="redeemed_on" type="date" value="${escape(inv?.redeemed_on || '')}"></label></div><div class="form-row"><label>Tipo de rendimento<select id="investment-type" name="investment_type">${Object.entries(typeNames).map(([value,label]) => `<option value="${value}" ${value === (inv?.investment_type || 'none') ? 'selected' : ''}>${escape(label)}</option>`).join('')}</select></label><label id="rate-field"><span id="rate-label">Taxa (%)</span><input name="rate_value" type="number" min="0" step="any" value="${inv?.rate_value ?? ''}" placeholder="Ex.: 100" inputmode="decimal"></label></div><p id="fixed-rate-note" class="notice" hidden>A planilha informa esta taxa em %, mas não informa o período. Escolha “% ao ano” ou “% ao mês” apenas quando tiver essa informação. Até lá, não há projeção.</p><div id="dividend-fields" class="form-row" hidden><label>Dividendo por unidade (R$)<input name="dividend_per_unit" type="number" min="0" step="any" value="${inv?.dividend_per_unit ?? ''}" placeholder="0,00" inputmode="decimal"></label><label>Frequência da distribuição<select name="dividend_frequency">${Object.entries({monthly:'Mensal',quarterly:'Trimestral',semiannual:'Semestral',annual:'Anual'}).map(([v,label]) => `<option value="${v}" ${v === inv?.dividend_frequency ? 'selected' : ''}>${label}</option>`).join('')}</select></label></div><div class="form-row">${managedField('institution','institution',inv?.institution)}${managedField('origin_tag','origin_tag',inv?.origin_tag)}</div><p class="field-hint">O aporte fica no plano da Casa. Ele não gera uma saída automática no Controle financeiro.</p>${formActions(inv ? 'Salvar alterações' : 'Adicionar investimento')}</form>`);
   updateRateFields();
 }
 function updateRateFields() {
@@ -190,7 +254,6 @@ function updateRateFields() {
   $('#rate-field').hidden = ['none','dividend'].includes(type); $('#dividend-fields').hidden = type !== 'dividend'; $('#fixed-rate-note').hidden = type !== 'fixed';
   $('#rate-label').textContent = type === 'cdi' ? 'Percentual do CDI (%)' : type === 'annual' ? 'Taxa anual (%)' : type === 'monthly' ? 'Taxa mensal (%)' : 'Taxa sem período (%)';
   $('#investment-form [name=purchased_on]').required = true;
-  $('#investment-form [name=origin_tag]').maxLength = 80;
 }
 function settingsForm() {
   const s = state.data.settings; openDialog('Seu plano, suas premissas.', `<form id="settings-form"><label>Meta para a Casa (R$) <input name="house_goal" type="number" step="0.01" min="0.01" value="${s.house_goal ?? ''}" placeholder="Opcional" inputmode="decimal"></label><p class="field-hint">Deixe em branco para acompanhar seus aportes sem uma meta.</p><label>Hipótese de CDI ao ano (%)<input name="cdi_annual_percent" type="number" min="0" step="any" value="${s.cdi_annual_percent ?? ''}" placeholder="Informe sua hipótese" inputmode="decimal"></label><p class="field-hint">Usada apenas na simulação de aplicações em % do CDI, mantida constante. Não é uma taxa atual consultada. Deixe em branco para não projetar esses investimentos.</p><div class="notice">Estimativas são brutas e não garantidas. Atualize suas hipóteses sempre que desejar.</div>${formActions('Salvar plano')}</form>`);
@@ -217,11 +280,11 @@ async function confirmImport() {
 }
 function confirmDelete(kind, id) {
   const store = state.store; const epoch = accountEpoch;
-  const tx = kind === 'transaction'; const source = kind === 'source'; const row = (tx ? state.data.transactions : source ? state.data.sources : state.data.investments).find(r => r.id === id); if (!row) return;
-  $('#confirm-title').textContent = source ? 'Excluir esta origem?' : tx ? 'Excluir este lançamento?' : 'Excluir este investimento?';
-  $('#confirm-message').textContent = `${row.description || row.name} será removido${source ? '. Uma origem em uso não pode ser excluída' : ' do seu controle'}. Esta ação não pode ser desfeita.`;
+  const tx = kind === 'transaction'; const source = kind === 'source'; const option = kind === 'option'; const row = (tx ? state.data.transactions : source ? state.data.sources : option ? state.data.options : state.data.investments).find(r => r.id === id); if (!row) return;
+  $('#confirm-title').textContent = source ? 'Excluir esta origem?' : tx ? 'Excluir este lançamento?' : option ? 'Excluir esta opção?' : 'Excluir este investimento?';
+  $('#confirm-message').textContent = `${row.description || row.name} será removido${source ? '. Uma origem em uso não pode ser excluída' : option ? '. Opções em uso podem ser renomeadas, mas não excluídas' : ' do seu controle'}.${tx && row.monthly_expense_id ? ' O gasto mensal ficará pendente novamente nesta competência.' : ''} Esta ação não pode ser desfeita.`;
   $('#confirm-error').hidden = true; delete $('#confirm-dialog').dataset.busy;
-  deleteAction = async () => { if (tx) await store.deleteTransaction(id); else if (source) await store.deleteSource(id); else await store.deleteInvestment(id); if (epoch !== accountEpoch) return; await refreshAfterWrite(); if (epoch !== accountEpoch) return; if (source && $('#form-dialog').open) sourceManager(); };
+  deleteAction = async () => { if (tx) await store.deleteTransaction(id); else if (source) await store.deleteSource(id); else if (option) await store.deleteOption(id); else await store.deleteInvestment(id); if (epoch !== accountEpoch) return; await refreshAfterWrite(); if (epoch !== accountEpoch) return; if (source && $('#form-dialog').open) sourceManager(); if (option && $('#option-dialog').open) { updateDraftOptions(row.kind,row.name,''); optionManager(row.kind); } };
   $('#confirm-dialog').showModal();
 }
 function exportBackup() {
@@ -242,6 +305,13 @@ document.addEventListener('click', async event => {
     const id = button.dataset.id; switch (button.dataset.action) {
       case 'new-transaction': transactionForm(); break; case 'edit-transaction': transactionForm(id); break; case 'delete-transaction': confirmDelete('transaction',id); break;
       case 'manage-sources': sourceManager(); break; case 'edit-source': sourceManager(id); break; case 'delete-source': confirmDelete('source',id); break;
+      case 'manage-options': {
+        const kind = button.dataset.kind; const select = $('[data-option-kind]',button.closest('.managed-field'));
+        optionContext = {kind,select}; optionManager(kind,findOption(kind,select?.value)?.id); break;
+      }
+      case 'delete-option': confirmDelete('option',id); break;
+      case 'new-monthly': monthlyForm(); break; case 'edit-monthly': monthlyForm(id); break;
+      case 'pay-monthly': await changeMonthly(id,true); break; case 'toggle-monthly': await changeMonthly(id,false); break;
       case 'new-investment': investmentForm(); break; case 'edit-investment': investmentForm(id); break; case 'delete-investment': confirmDelete('investment',id); break;
       case 'house-settings': settingsForm(); break; case 'import': importDialog(); break;
       case 'clear-filters': state.filters = {month:'',source:'',tag:'',search:''}; render(); break;
@@ -273,11 +343,13 @@ document.addEventListener('change', event => {
   if (mapping[target.id]) { state.filters[mapping[target.id]] = target.value; render(); }
   if (target.id === 'house-filter-institution' || target.id === 'house-filter-tag') { state.houseFilters[target.id === 'house-filter-institution' ? 'institution' : 'tag'] = target.value; render(); }
   if (target.id === 'investment-type') updateRateFields();
+  if (target.id === 'monthly-filter') { state.monthlyFilter = target.value; render(); }
+  if (target.id === 'option-choice') optionManager(target.dataset.kind,target.value);
   if (target.id === 'import-file') readImport(target.files[0]);
 });
 document.addEventListener('input', event => { if (event.target.id === 'filter-search') { state.filters.search = event.target.value; render(); } });
 document.addEventListener('submit', async event => {
-  const form = event.target; event.preventDefault(); const fd = new FormData(form);
+  const form = event.target; event.preventDefault(); if (form.getAttribute('aria-busy') === 'true') return; const fd = new FormData(form);
   if (form.id === 'auth-form') {
     $('#auth-error').hidden = true; $('#auth-success').hidden = true; busy(form,true);
     try {
@@ -291,9 +363,26 @@ document.addEventListener('submit', async event => {
   }
   if (form.id === 'transaction-form') {
     const amount = numeric(fd,'amount'); if (!(amount > 0)) return;
-    const row = { ...(form.dataset.id ? {id:form.dataset.id} : {}), description:String(fd.get('description')).trim(), source_id:fd.get('source_id'), tag:String(fd.get('tag') || '').trim(), amount:fd.get('direction') === 'expense' ? -amount : amount, occurred_on:fd.get('occurred_on') || null };
+    const existing = state.data.transactions.find(t => t.id === form.dataset.id);
+    const row = { ...(form.dataset.id ? {id:form.dataset.id} : {}), ...(existing?.monthly_expense_id ? {monthly_expense_id:existing.monthly_expense_id,competence_month:existing.competence_month} : {}), description:String(fd.get('description')).trim(), source_id:fd.get('source_id'), tag:String(fd.get('tag') || '').trim(), amount:existing?.monthly_expense_id || fd.get('direction') === 'expense' ? -amount : amount, occurred_on:fd.get('occurred_on') || null };
     if (!row.description && !form.dataset.id) { const error = $('[data-form-error]',form); error.textContent = 'Informe uma descrição para o lançamento.'; error.hidden = false; return; }
     await persist(form,() => state.store.saveTransaction(row),'Lançamento salvo.');
+  }
+  if (form.id === 'option-form') {
+    const kind = form.dataset.kind; const name = String(fd.get('name') || '').trim(); if (!name) return;
+    const existing = state.data.options.find(o => o.id === form.dataset.id); const epoch = accountEpoch; const store = state.store;
+    const error = $('[data-form-error]',form); error.hidden = true; busy(form,true);
+    try {
+      await store.saveOption({ ...(existing ? {id:existing.id} : {}),kind,name }); if (epoch !== accountEpoch) return;
+      await refreshAfterWrite(); if (epoch !== accountEpoch) return;
+      updateDraftOptions(kind,existing?.name,name,!existing); render(); busy(form,false); closeDialog($('#option-dialog')); notify('Opção salva.');
+    } catch (e) { if (epoch === accountEpoch) { busy(form,false); error.textContent = friendlyError(e); error.hidden = false; } }
+  }
+  if (form.id === 'monthly-form') {
+    const amount = numeric(fd,'amount'); const description = String(fd.get('description') || '').trim();
+    if (!description || !(amount > 0)) { const error = $('[data-form-error]',form); error.textContent = 'Informe uma descrição e um valor maior que zero.'; error.hidden = false; return; }
+    const row = { ...(form.dataset.id ? {id:form.dataset.id} : {}),description,source_id:fd.get('source_id'),tag:String(fd.get('tag') || '').trim(),amount,active:fd.has('active') };
+    await persist(form,() => state.store.saveMonthlyExpense(row),'Gasto mensal salvo.');
   }
   if (form.id === 'source-form') {
     const row = { ...(form.dataset.id ? {id:form.dataset.id} : {}), name:String(fd.get('name')).trim(), color:fd.get('color'), is_reserved:fd.has('is_reserved') };
@@ -316,6 +405,9 @@ $$('dialog').forEach(dialog => dialog.addEventListener('cancel', event => { if (
 window.addEventListener('beforeinstallprompt', event => { event.preventDefault(); installPrompt = event; });
 function updateConnection() { $('#offline-banner').hidden = navigator.onLine; }
 window.addEventListener('online',updateConnection); window.addEventListener('offline',updateConnection); updateConnection();
+function refreshMonthlyDate() { if (state.mode && state.loaded && state.view === 'monthly' && renderedMonthlyDate !== localToday()) render(); }
+setInterval(refreshMonthlyDate,60000);
+document.addEventListener('visibilitychange',() => { if (!document.hidden) refreshMonthlyDate(); });
 $('#connection-note').hidden = configured;
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
 onAuthChange((session,event) => {

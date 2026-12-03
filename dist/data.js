@@ -1,4 +1,5 @@
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
+import { financeToday } from './monthly.js';
 
 export const configured = Boolean(SUPABASE_URL && SUPABASE_KEY);
 const client = configured && globalThis.supabase?.createClient
@@ -15,8 +16,9 @@ const defaults = [
 ];
 const fields = {
   sources:['name','color','is_reserved'],
-  transactions:['source_id','description','tag','amount','occurred_on','import_key'],
-  investments:['name','investment_type','quantity','principal_amount','purchased_on','redeemed_on','rate_value','institution','origin_tag','dividend_per_unit','dividend_frequency','import_key']
+  transactions:['source_id','description','tag','amount','occurred_on','import_key','monthly_expense_id','competence_month'],
+  investments:['name','investment_type','quantity','principal_amount','purchased_on','redeemed_on','rate_value','institution','origin_tag','dividend_per_unit','dividend_frequency','import_key'],
+  monthly_expenses:['description','source_id','tag','amount','active']
 };
 function pick(row, kind) { return Object.fromEntries(fields[kind].filter(k=>row[k]!==undefined).map(k=>[k,row[k]])); }
 function errorMessage(error) {
@@ -85,11 +87,12 @@ export const cloudStore = {
       check(await requireClient().from('finance_sources').upsert(defaults.map(s=>({...s,user_id:uid})),{onConflict:'user_id,name',ignoreDuplicates:true}));
       sources=await allRows('finance_sources');
     }
-    const [transactions,investments,settings]=await Promise.all([
+    const [transactions,investments,settings,options,monthly_expenses]=await Promise.all([
       allRows('finance_transactions'),allRows('finance_investments'),
-      requireClient().from('finance_settings').select('*').eq('user_id',uid).maybeSingle().then(check)
+      requireClient().from('finance_settings').select('*').eq('user_id',uid).maybeSingle().then(check),
+      allRows('finance_options'),allRows('finance_monthly_expenses')
     ]);
-    return {sources,transactions,investments,settings:settings||{cdi_annual_percent:null,house_goal:null}};
+    return {sources,transactions,investments,options,monthly_expenses,settings:settings||{cdi_annual_percent:null,house_goal:null}};
   },
   saveSource: row=>cloudSave('sources',row),
   deleteSource: id=>cloudDelete('sources',id),
@@ -97,6 +100,20 @@ export const cloudStore = {
   deleteTransaction: id=>cloudDelete('transactions',id),
   saveInvestment: row=>cloudSave('investments',row),
   deleteInvestment: id=>cloudDelete('investments',id),
+  saveMonthlyExpense: row=>cloudSave('monthly_expenses',row),
+  deleteMonthlyExpense: id=>cloudSave('monthly_expenses',{id,active:false}),
+  async payMonthlyExpense(id) {
+    await userId();
+    return check(await requireClient().rpc('finance_pay_monthly_expense',{expense_id:id}));
+  },
+  async saveOption(row) {
+    await userId();
+    return check(await requireClient().rpc('finance_save_option',{option_id:row.id||null,option_kind:row.kind,option_name:row.name}));
+  },
+  async deleteOption(id) {
+    await userId();
+    return check(await requireClient().rpc('finance_delete_option',{option_id:id}));
+  },
   async saveSettings(settings) {
     const payload={user_id:await userId(),cdi_annual_percent:settings.cdi_annual_percent??null,house_goal:settings.house_goal??null};
     return check(await requireClient().from('finance_settings').upsert(payload).select().single());
@@ -120,6 +137,14 @@ function validate(kind,row,state) {
     row.amount=Math.round(Number(row.amount)*100)/100;
     if (row.amount===0) throw new Error('O valor mínimo é R$ 0,01.');
     row.occurred_on=row.occurred_on||null;
+    const original = row.id ? state.transactions.find(t=>t.id===row.id) : null;
+    const monthlyId = row.monthly_expense_id || original?.monthly_expense_id;
+    const month = row.competence_month || original?.competence_month;
+    if (monthlyId || month) {
+      if (!monthlyId || !/^\d{4}-\d{2}-01$/.test(month||'') || row.amount >= 0) throw new Error('A baixa mensal deve continuar como saída na sua competência.');
+      if (!state.monthly_expenses.some(e=>e.id===monthlyId)) throw new Error('Gasto mensal não encontrado.');
+      if (state.transactions.some(t=>t.id!==row.id&&t.monthly_expense_id===monthlyId&&t.competence_month===month)) throw new Error('Este gasto já foi pago neste mês.');
+    }
   }
   if (kind==='investments') {
     if (!row.purchased_on) throw new Error('Informe a data de entrada.');
@@ -129,10 +154,31 @@ function validate(kind,row,state) {
     row.principal_amount=Number(row.principal_amount);
     row.quantity=Number(row.quantity);
   }
+  if (kind==='monthly_expenses') {
+    row.description=String(row.description||'').trim();
+    if (!row.description || row.description.length>180) throw new Error('Informe uma descrição com até 180 caracteres.');
+    if (!state.sources.some(s=>s.id===row.source_id)) throw new Error('Escolha uma origem válida.');
+    if (!Number.isFinite(Number(row.amount)) || Number(row.amount)<=0) throw new Error('Informe um valor maior que zero.');
+    row.amount=Math.round(Number(row.amount)*100)/100;
+    if (row.amount<=0) throw new Error('O valor mínimo é R$ 0,01.');
+    row.tag=String(row.tag||'').trim();
+    if (row.tag.length>80) throw new Error('A TAG deve ter até 80 caracteres.');
+    row.active=row.active!==false;
+  }
 }
-export function createDemoStore() {
-  const today=new Date();
-  const date=(monthOffset,day)=>{const d=new Date(today.getFullYear(),today.getMonth()+monthOffset,day);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;};
+const optionKinds = ['transaction_tag','institution','origin_tag'];
+function collectOptions(target) {
+  const candidates=[...target.transactions.map(t=>({kind:'transaction_tag',name:t.tag})),
+    ...target.investments.flatMap(i=>[{kind:'institution',name:i.institution},{kind:'origin_tag',name:i.origin_tag}]),
+    ...target.monthly_expenses.map(e=>({kind:'transaction_tag',name:e.tag}))];
+  for (const candidate of candidates) {
+    const name=String(candidate.name||'').trim();
+    if (name&&!target.options.some(o=>o.kind===candidate.kind&&o.name===name)) target.options.push({id:crypto.randomUUID(),kind:candidate.kind,name});
+  }
+}
+export function createDemoStore({now=()=>new Date()}={}) {
+  const today=new Date(financeToday(now())+'T12:00:00Z');
+  const date=(monthOffset,day)=>{const d=new Date(Date.UTC(today.getUTCFullYear(),today.getUTCMonth()+monthOffset,day));return d.toISOString().slice(0,10);};
   let state={
     sources:defaults.map((s,i)=>({...s,id:`demo-source-${i}`})),
     transactions:[
@@ -146,8 +192,11 @@ export function createDemoStore() {
       {id:'d8',source_id:'demo-source-1',description:'Despesas anteriores · exemplo',tag:'Outros',amount:-2400,occurred_on:date(-1,10)}
     ],
     investments:[{id:'i1',name:'Reserva da casa · exemplo',investment_type:'cdi',quantity:1,principal_amount:600,purchased_on:date(-1,3),redeemed_on:null,rate_value:110,institution:'Banco · exemplo',origin_tag:'Reserva',dividend_per_unit:null,dividend_frequency:'monthly'}],
+    options:[{id:'demo-option-monthly',kind:'transaction_tag',name:'Gastos Mensais'}],
+    monthly_expenses:[],
     settings:{cdi_annual_percent:null,house_goal:50000}
   };
+  collectOptions(state);
   function saveTo(target,kind,row) {
     const clean={...pick(row,kind),...(row.id?{id:row.id}:{})};
     validate(kind,clean,target);
@@ -155,14 +204,16 @@ export function createDemoStore() {
       const at=target[kind].findIndex(r=>r.id===row.id);
       if (at<0) throw new Error('Registro não encontrado.');
       target[kind][at]={...target[kind][at],...clean};
+      collectOptions(target);
       return copy(target[kind][at]);
     }
     const created={...clean,id:crypto.randomUUID()};
     target[kind].push(created);
+    collectOptions(target);
     return copy(created);
   }
   async function remove(kind,id) {
-    if (kind==='sources'&&state.transactions.some(t=>t.source_id===id)) throw new Error('Esta origem possui lançamentos. Altere a origem deles antes de excluir.');
+    if (kind==='sources'&&(state.transactions.some(t=>t.source_id===id)||state.monthly_expenses.some(e=>e.source_id===id))) throw new Error('Esta origem possui lançamentos ou gastos mensais. Altere a origem deles antes de excluir.');
     const at=state[kind].findIndex(r=>r.id===id);
     if (at<0) throw new Error('Registro não encontrado.');
     state[kind].splice(at,1);
@@ -172,6 +223,44 @@ export function createDemoStore() {
     saveSource: async row=>saveTo(state,'sources',row),deleteSource:id=>remove('sources',id),
     saveTransaction:async row=>saveTo(state,'transactions',row),deleteTransaction:id=>remove('transactions',id),
     saveInvestment:async row=>saveTo(state,'investments',row),deleteInvestment:id=>remove('investments',id),
+    saveMonthlyExpense:async row=>saveTo(state,'monthly_expenses',row),
+    async deleteMonthlyExpense(id) {
+      const row=state.monthly_expenses.find(e=>e.id===id);
+      if (!row) throw new Error('Gasto mensal não encontrado.');
+      row.active=false;
+      return copy(row);
+    },
+    async payMonthlyExpense(id) {
+      const expense=state.monthly_expenses.find(e=>e.id===id);
+      if (!expense || !expense.active) throw new Error('Gasto mensal não encontrado ou pausado.');
+      const paid_on=financeToday(now()), competence_month=paid_on.slice(0,7)+'-01';
+      const previous=state.transactions.find(t=>t.monthly_expense_id===id&&t.competence_month===competence_month);
+      if (previous) return {transaction_id:previous.id,already_paid:true,paid_on:previous.occurred_on};
+      const transaction=saveTo(state,'transactions',{description:expense.description,source_id:expense.source_id,tag:expense.tag,amount:-expense.amount,occurred_on:paid_on,monthly_expense_id:id,competence_month});
+      return {transaction_id:transaction.id,already_paid:false,paid_on};
+    },
+    async saveOption(row) {
+      const kind=row.kind,name=String(row.name||'').trim();
+      const limit=kind==='institution'?120:80;
+      if (!optionKinds.includes(kind) || !name || name.length>limit) throw new Error(`Informe uma opção válida com até ${limit} caracteres.`);
+      if (state.options.some(o=>o.id!==row.id&&o.kind===kind&&o.name===name)) throw new Error('Esta opção já existe.');
+      if (!row.id) {const created={id:crypto.randomUUID(),kind,name};state.options.push(created);return copy(created);}
+      const original=state.options.find(o=>o.id===row.id&&o.kind===kind);
+      if (!original) throw new Error('Opção não encontrada.');
+      const before=original.name;
+      original.name=name;
+      const groups=kind==='transaction_tag'?[[state.transactions,'tag'],[state.monthly_expenses,'tag']]:[[state.investments,kind==='institution'?'institution':'origin_tag']];
+      for (const [rows,field] of groups) for (const record of rows) if (String(record[field]||'').trim()===before) record[field]=name;
+      return copy(original);
+    },
+    async deleteOption(id) {
+      const option=state.options.find(o=>o.id===id);
+      if (!option) throw new Error('Opção não encontrada.');
+      const records=option.kind==='transaction_tag'?[...state.transactions,...state.monthly_expenses]:state.investments;
+      const field=option.kind==='transaction_tag'?'tag':option.kind;
+      if (records.some(r=>String(r[field]||'').trim()===option.name)) throw new Error('Esta opção está em uso. Renomeie ou altere os registros antes de excluir.');
+      state.options.splice(state.options.indexOf(option),1);
+    },
     async saveSettings(settings) {
       for (const key of ['cdi_annual_percent','house_goal']) {
         const value=settings[key];
@@ -198,6 +287,7 @@ export function createDemoStore() {
         saveTo(next,'investments',{...inv,id:undefined});investments_added++;
       }
       state=next;
+      collectOptions(state);
       return {sources_added,transactions_added,investments_added};
     }
   };
