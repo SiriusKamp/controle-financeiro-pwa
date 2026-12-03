@@ -1,0 +1,8 @@
+{
+  "name": "controle-financeiro-pwa",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test --test-isolation=none", "start": "node scripts/serve.mjs" },
+  "engines": { "node": ">=22" }
+}

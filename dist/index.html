@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#123f43">
+  <meta name="description" content="Suas finanças organizadas, seus planos mais perto.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>Controle financeiro</title>
+  <link rel="icon" href="./icons/icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="./icons/icon-192.png">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="stylesheet" href="./styles.css">
+  <script>window.__financeAuthLinkError=Boolean(new URLSearchParams(location.hash.slice(1)).get('error')||new URLSearchParams(location.search).get('error'));</script>
+  <script src="./vendor/supabase.js"></script>
+  <script src="./vendor/xlsx.full.min.js" defer></script>
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Ir para o conteúdo</a>
+  <section id="auth-screen" class="auth-screen" aria-label="Acesso à sua conta">
+    <div class="auth-story">
+      <a class="brand brand-light" href="./" aria-label="Controle financeiro, início"><span class="brand-mark" aria-hidden="true">c<span>f</span></span><span>controle<br><strong>financeiro</strong></span></a>
+      <div class="auth-story-content"><span class="eyebrow light">UM PASSO DE CADA VEZ</span><h1>Cuide do presente.<br><span>Construa seus planos.</span></h1><p>Um lugar tranquilo para organizar seu dinheiro e acompanhar a conquista da sua casa.</p><div class="story-line" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><i>Seu próximo capítulo começa aqui.</i></div></div>
+      <p class="auth-footnote">Clareza para decidir. Espaço para sonhar.</p>
+    </div>
+    <div class="auth-side">
+      <div class="auth-card">
+        <div class="mobile-brand"><span class="brand-mark" aria-hidden="true">c<span>f</span></span> controle financeiro</div>
+        <span class="eyebrow">BEM-VINDO AO SEU ESPAÇO</span>
+        <h2 id="auth-title">Tudo em ordem,<br>do seu jeito.</h2>
+        <p id="auth-subtitle" class="muted">Entre para acompanhar suas finanças.</p>
+        <div id="connection-note" class="notice" hidden>O acesso à conta aguarda a conexão com o Supabase. Enquanto isso, explore a demonstração com dados fictícios.</div>
+        <form id="auth-form">
+          <label>E-mail<input id="auth-email" name="email" type="email" autocomplete="email" placeholder="voce@exemplo.com" required></label>
+          <label id="auth-password-field">Senha<span class="password-wrap"><input id="auth-password" name="password" type="password" autocomplete="current-password" minlength="8" placeholder="Sua senha" required><button type="button" id="toggle-password" class="password-toggle" aria-label="Mostrar senha">Mostrar</button></span></label>
+          <p id="password-hint" class="field-hint" hidden>Use pelo menos 8 caracteres.</p>
+          <button id="forgot-password" class="text-button auth-forgot" type="button">Esqueci minha senha</button>
+          <p id="auth-error" class="form-error" role="alert" hidden></p>
+          <p id="auth-success" class="form-success" role="status" hidden></p>
+          <button id="auth-submit" class="button primary wide" type="submit">Entrar </button>
+        </form>
+        <p class="auth-switch" id="auth-switch">Ainda não tem conta? <button id="signup-toggle" class="text-button" type="button">Criar conta</button></p>
+        <div class="divider"><span>ou conheça primeiro</span></div>
+        <button id="demo-button" class="button secondary wide" type="button">Explorar demonstração </button>
+        <p class="small muted center">A demonstração usa dados fictícios e não salva alterações.</p>
+      </div>
+    </div>
+  </section>
+
+  <div id="app-screen" class="app-shell" hidden>
+    <aside class="sidebar">
+      <a class="brand" href="./" aria-label="Controle financeiro, início"><span class="brand-mark" aria-hidden="true">c<span>f</span></span><span>controle<br><strong>financeiro</strong></span></a>
+      <p class="nav-caption">SEU DIA A DIA</p>
+      <nav class="main-nav" aria-label="Navegação principal">
+        <button class="nav-item active" type="button" data-view="summary"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 12h7V3H3v9Zm0 9h7v-5H3v5Zm11 0h7V10h-7v11Zm0-15h7V3h-7v3Z"/></svg><span>Resumo</span></button>
+        <button class="nav-item" type="button" data-view="finance"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 7h16M4 17h16M7 4 4 7l3 3m10 4 3 3-3 3"/></svg><span>Controle financeiro</span></button>
+        <button class="nav-item" type="button" data-view="house"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m3 11 9-8 9 8M5 10v11h14V10M9 21v-8h6v8"/></svg><span>Casa</span></button>
+      </nav>
+      <div class="sidebar-bottom"><div class="sidebar-plan"><span class="mini-house" aria-hidden="true">⌂</span><strong>Planos ganham forma.</strong><p>Pequenos passos também<br>levam você longe.</p></div><button id="install-button" type="button" class="sidebar-action"><span aria-hidden="true">↓</span> Instalar aplicativo</button><button id="logout-button" type="button" class="sidebar-action"><span aria-hidden="true">↪</span> Sair da conta</button></div>
+    </aside>
+    <div class="workspace">
+      <header class="topbar"><div class="breadcrumb">Meu espaço <span aria-hidden="true">/</span> <strong id="breadcrumb-view">Resumo</strong></div><div class="account"><span id="connection-status" class="connection-status">Dados sincronizados</span><button id="account-menu" class="account-button" type="button" aria-label="Opções da conta"><span id="account-avatar" class="avatar" aria-hidden="true">V</span><span id="account-label">Sua conta</span><span aria-hidden="true">⌄</span></button></div></header>
+      <div id="demo-banner" class="demo-banner" hidden><span><strong>Modo demonstração</strong> · Dados fictícios, alterações apenas nesta sessão.</span><button id="demo-exit" class="text-button" type="button">Acessar minha conta </button></div>
+      <div id="offline-banner" class="offline-banner" hidden>Você está sem conexão. A interface continua disponível; para salvar na sua conta, reconecte-se.</div>
+      <main id="main-content" tabindex="-1">
+        <div class="page-heading"><div><span id="page-eyebrow" class="eyebrow">SUAS FINANÇAS, COM CLAREZA</span><h1 id="page-title">Seu dinheiro, em perspectiva.</h1><p id="page-description" class="muted">Acompanhe o presente e abra espaço para o que vem depois.</p></div><div id="page-actions" class="page-actions"></div></div>
+        <div id="load-error" class="notice error-notice" role="alert" hidden></div>
+        <div id="loading" class="loading-state" role="status"><span class="spinner"></span> Organizando seu espaço…</div>
+        <div id="view-content"></div>
+        <footer class="page-footer"><span>Controle financeiro <span aria-hidden="true">·</span> Um passo de cada vez.</span><button id="backup-button" class="text-button muted" type="button">Exportar backup </button></footer>
+      </main>
+    </div>
+  </div>
+
+  <dialog id="form-dialog" class="dialog" aria-labelledby="dialog-title"><div class="dialog-header"><div><span id="dialog-eyebrow" class="eyebrow">ORGANIZAR PARA AVANÇAR</span><h2 id="dialog-title"></h2></div><button type="button" class="icon-button" data-close aria-label="Fechar janela">×</button></div><div id="dialog-content"></div></dialog>
+  <dialog id="confirm-dialog" class="dialog small-dialog" aria-labelledby="confirm-title"><div class="dialog-header"><h2 id="confirm-title">Excluir registro?</h2><button type="button" class="icon-button" data-close aria-label="Fechar janela">×</button></div><p id="confirm-message"></p><p id="confirm-error" class="form-error" role="alert" hidden></p><div class="dialog-actions"><button class="button secondary" type="button" data-close>Cancelar</button><button id="confirm-delete" class="button danger" type="button">Excluir</button></div></dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

@@ -1,0 +1,5 @@
+node_modules/
+.sites-cache/
+*.tar.gz
+*.private.json
+.env*

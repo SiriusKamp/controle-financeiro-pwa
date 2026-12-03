@@ -1,0 +1,14 @@
+import assert from 'node:assert/strict';
+import {SUPABASE_URL,SUPABASE_KEY} from '../dist/config.js';
+const headers={apikey:SUPABASE_KEY,'Content-Type':'application/json'};
+const settingsResponse=await fetch(SUPABASE_URL+'/auth/v1/settings',{headers});
+assert.equal(settingsResponse.status,200,'Auth settings accessible');
+const settings=await settingsResponse.json();
+assert.equal(settings.external.email,true,'Email login enabled');
+console.log(JSON.stringify({emailLogin:settings.external.email,signupEnabled:!settings.disable_signup,emailConfirmationRequired:!settings.mailer_autoconfirm}));
+const forbidden=await fetch(SUPABASE_URL+'/rest/v1/finance_transactions?select=id',{headers});
+assert.ok([401,403].includes(forbidden.status),'Anonymous requests must not access financial data');
+console.log('Anonymous finance access denied: '+forbidden.status);
+const invalid=await fetch(SUPABASE_URL+'/auth/v1/token?grant_type=password',{method:'POST',headers,body:JSON.stringify({email:'qa-nonexistent@example.invalid',password:'NotARealUser-582747'})});
+assert.equal(invalid.status,400,'Invalid credentials rejected');
+console.log('Invalid login rejected: '+invalid.status);
